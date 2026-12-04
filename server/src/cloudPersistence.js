@@ -92,6 +92,8 @@ let lastSyncAt = null;
 let lastSyncError = null;
 let lastCloudBackupAt = null;
 let lastCloudBackupHash = null;
+let lastPushedHash = null;
+let lastPgVacuumAt = 0;
 let lastBackupError = null;
 let cloudBackupCount = 0;
 let cloudBlobCount = 0;
@@ -767,10 +769,57 @@ async function recordMinuteCloudBackup(snapshot, encodedPayload, meta) {
           changed
         ]
       );
-      // Keep ALL changed snapshots forever; prune only unchanged minute-heartbeat metadata older than 7 days
+      // Keep ALL recent changed snapshots within a safe storage budget (<= 40 blobs & <= 60 MB, min 15 newest)
+      // so constrained 500 MB cloud PostgreSQL volumes never run out of disk space.
+      const blobRows = await pgPool.query(
+        `SELECT hash, COALESCE(byte_size, OCTET_LENGTH(payload)) AS byte_size
+         FROM avapartner_cloud_blobs
+         ORDER BY created_at DESC`
+      );
+      const keepHashes = new Set([meta.hash]);
+      let keptBytes = 0;
+      const MAX_PG_BLOBS = 40;
+      const MAX_PG_BLOB_BYTES = 60 * 1024 * 1024;
+      const MIN_PG_BLOBS = 15;
+      for (const row of blobRows.rows) {
+        const size = Number(row.byte_size || 0);
+        if (keepHashes.has(row.hash)) {
+          keptBytes += size;
+          continue;
+        }
+        const underMin = keepHashes.size < MIN_PG_BLOBS;
+        const underBudget = keepHashes.size < MAX_PG_BLOBS && (keptBytes + size) <= MAX_PG_BLOB_BYTES;
+        if (underMin || underBudget) {
+          keepHashes.add(row.hash);
+          keptBytes += size;
+        }
+      }
+      const pruneHashes = blobRows.rows.map(r => r.hash).filter(h => !keepHashes.has(h));
+      if (pruneHashes.length > 0) {
+        await pgPool.query(
+          `DELETE FROM avapartner_cloud_blobs WHERE hash = ANY($1::text[])`,
+          [pruneHashes]
+        );
+      }
+
+      // Prune unchanged minute-heartbeat metadata older than 7 days and keep newest 5000 checkpoints
       await pgPool.query(
         `DELETE FROM avapartner_cloud_backups WHERE changed = 0 AND created_at < NOW() - INTERVAL '7 days'`
       );
+      await pgPool.query(
+        `DELETE FROM avapartner_cloud_backups
+         WHERE id NOT IN (SELECT id FROM avapartner_cloud_backups ORDER BY id DESC LIMIT 5000)`
+      );
+
+      // Run lightweight non-blocking VACUUM periodically so PostgreSQL reuses dead TOAST pages immediately
+      const nowMs = Date.now();
+      if (pruneHashes.length > 0 || (nowMs - lastPgVacuumAt) >= 30 * 60 * 1000) {
+        lastPgVacuumAt = nowMs;
+        await pgPool.query('VACUUM avapartner_cloud_state').catch(() => {});
+        await pgPool.query('VACUUM avapartner_cloud_blobs').catch(() => {});
+        await pgPool.query('VACUUM avapartner_cloud_backups').catch(() => {});
+      }
+
       const countsRes = await pgPool.query(`
         SELECT
           (SELECT COUNT(*) FROM avapartner_cloud_backups) AS backup_count,
@@ -904,6 +953,12 @@ export async function pushSnapshotToCloud({ force = false, precomputedSnapshot =
       return { synced: false, reason: 'Refused to overwrite populated cloud backup with fresh single-admin DB' };
     }
 
+    const snapMeta = computeSnapshotMeta(snapshot);
+    if (!force && !mergedFromRemote && lastPushedHash && snapMeta.hash === lastPushedHash) {
+      dirty = false;
+      return { synced: true, skippedUnchanged: true, userCount: localUserCount, revision: localRevision, updatedAt: lastSyncAt };
+    }
+
     const encoded = (!mergedFromRemote && precomputedEncoded) ? precomputedEncoded : encodeSnapshot(snapshot);
     const nextRevision = Math.max(localRevision, remoteRev) + 1;
 
@@ -935,6 +990,7 @@ export async function pushSnapshotToCloud({ force = false, precomputedSnapshot =
       });
     }
     dirty = false;
+    lastPushedHash = snapMeta.hash;
     lastSyncAt = new Date().toISOString();
     lastSyncError = null;
     lastKnownCloudUserCount = localUserCount;
@@ -1028,7 +1084,7 @@ export async function flushIfDirty({ force = false, recordMinuteBackup = false }
   }
 }
 
-export function scheduleCloudSync(delayMs = 300) {
+export function scheduleCloudSync(delayMs = 5000) {
   if (isRestoring) return;
   dirty = true;
   if (activeDriver === 'none') return;
@@ -1262,7 +1318,7 @@ export async function initCloudPersistence(db) {
   const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
   registerMutationListener(() => {
-    scheduleCloudSync(300);
+    scheduleCloudSync(5000);
   });
 
   if (safetyInterval) clearInterval(safetyInterval);

@@ -46,6 +46,26 @@ function countMirrorFiles(snapshotsDir) {
   }
 }
 
+function pruneMirrorSnapshots(snapshotsDir, { maxFiles = 350, maxBytes = 150 * 1024 * 1024, minKeep = 30 } = {}) {
+  try {
+    const files = fs.readdirSync(snapshotsDir).filter(f => f.endsWith('.json.gz')).sort();
+    if (files.length <= minKeep) return;
+    const entries = files.map(name => {
+      const fullPath = path.join(snapshotsDir, name);
+      let size = 0;
+      try { size = fs.statSync(fullPath).size; } catch (_) {}
+      return { name, fullPath, size };
+    });
+    let totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
+    let idx = 0;
+    while ((entries.length - idx > maxFiles || totalBytes > maxBytes) && (entries.length - idx > minKeep)) {
+      try { fs.unlinkSync(entries[idx].fullPath); } catch (_) {}
+      totalBytes -= entries[idx].size;
+      idx += 1;
+    }
+  } catch (_) {}
+}
+
 function writeOffsiteMirror(snapshot, hash, counts = {}) {
   const snapshotsDir = ensureDirs();
   const payload = Buffer.from(JSON.stringify(snapshot), 'utf8');
@@ -63,16 +83,10 @@ function writeOffsiteMirror(snapshot, hash, counts = {}) {
     const snapFile = path.join(snapshotsDir, `snapshot-${safeTs}-${String(hash).slice(0, 8)}.json.gz`);
     fs.writeFileSync(snapFile, gz);
     state.lastSavedHash = hash;
-    try {
-      const snaps = fs.readdirSync(snapshotsDir).filter(f => f.endsWith('.json.gz')).sort();
-      if (snaps.length > 600) {
-        for (const oldSnap of snaps.slice(0, snaps.length - 600)) {
-          try { fs.unlinkSync(path.join(snapshotsDir, oldSnap)); } catch (_) {}
-        }
-      }
-    } catch (_) {}
   }
+  pruneMirrorSnapshots(snapshotsDir);
 
+  const historyPath = path.join(BACKUP_DIR, 'mirror-history.jsonl');
   const historyLine = JSON.stringify({
     ts: nowIso,
     hash,
@@ -83,7 +97,16 @@ function writeOffsiteMirror(snapshot, hash, counts = {}) {
     activities: counts.activity_logs ?? 0,
     bytes: gz.length
   }) + '\n';
-  fs.appendFileSync(path.join(BACKUP_DIR, 'mirror-history.jsonl'), historyLine);
+  fs.appendFileSync(historyPath, historyLine);
+  try {
+    const histStat = fs.statSync(historyPath);
+    if (histStat.size > 1024 * 1024) {
+      const lines = fs.readFileSync(historyPath, 'utf8').trim().split('\n');
+      if (lines.length > 2000) {
+        fs.writeFileSync(historyPath, lines.slice(-2000).join('\n') + '\n');
+      }
+    }
+  } catch (_) {}
 
   state.mirrorSnapshotFiles = countMirrorFiles(snapshotsDir);
   return { changed, bytes: gz.length, mirrorSnapshotFiles: state.mirrorSnapshotFiles };

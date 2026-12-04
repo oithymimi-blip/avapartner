@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { DB_FILE, INITIAL_BALANCE } from './config.js';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import { spotMarketsSeed } from './spot/marketsSeed.js';
@@ -26,6 +27,28 @@ function getDiskSpaceInfo(targetPath) {
   return { freeBytes: Infinity, totalBytes: Infinity };
 }
 
+function pruneSnapshotsDir(snapshotsDir, { maxFiles = 60, maxBytes = 25 * 1024 * 1024, minKeep = 8 } = {}) {
+  try {
+    if (!fs.existsSync(snapshotsDir)) return;
+    const files = fs.readdirSync(snapshotsDir).filter(f => f.endsWith('.json.gz')).sort();
+    if (files.length <= minKeep) return;
+    const entries = files.map(name => {
+      const fullPath = path.join(snapshotsDir, name);
+      let size = 0;
+      try { size = fs.statSync(fullPath).size; } catch (_) {}
+      return { name, fullPath, size };
+    });
+    let totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
+    let idx = 0;
+    while ((entries.length - idx > maxFiles || totalBytes > maxBytes) && (entries.length - idx > minKeep)) {
+      const oldest = entries[idx];
+      try { fs.unlinkSync(oldest.fullPath); } catch (_) {}
+      totalBytes -= oldest.size;
+      idx += 1;
+    }
+  } catch (_) {}
+}
+
 function reclaimDiskSpaceBeforeOpen(dbFilePath) {
   try {
     const dir = path.dirname(dbFilePath);
@@ -42,20 +65,17 @@ function reclaimDiskSpaceBeforeOpen(dbFilePath) {
         try { fs.unlinkSync(fullPath); } catch (_) {}
       }
     }
-    const { freeBytes, totalBytes } = getDiskSpaceInfo(dir);
-    if (freeBytes < 200 * 1024 * 1024) {
+    const { totalBytes } = getDiskSpaceInfo(dir);
+    const isConstrainedVolume = totalBytes < 2 * 1024 * 1024 * 1024;
+    const snapshotsDir = path.join(backupsDir, 'snapshots');
+    if (isConstrainedVolume) {
+      pruneSnapshotsDir(snapshotsDir, { maxFiles: 60, maxBytes: 25 * 1024 * 1024, minKeep: 8 });
+    }
+    const { freeBytes } = getDiskSpaceInfo(dir);
+    if (freeBytes < 250 * 1024 * 1024) {
       const latestBackupDb = path.join(backupsDir, 'data-backup-latest.db');
       if (fs.existsSync(latestBackupDb)) {
         try { fs.unlinkSync(latestBackupDb); } catch (_) {}
-      }
-    }
-    const snapshotsDir = path.join(backupsDir, 'snapshots');
-    if (fs.existsSync(snapshotsDir) && totalBytes < 2 * 1024 * 1024 * 1024) {
-      const snaps = fs.readdirSync(snapshotsDir).filter(f => f.endsWith('.json.gz')).sort();
-      if (snaps.length > 300) {
-        for (const oldSnap of snaps.slice(0, snaps.length - 300)) {
-          try { fs.unlinkSync(path.join(snapshotsDir, oldSnap)); } catch (_) {}
-        }
       }
     }
   } catch (err) {
@@ -68,15 +88,19 @@ reclaimDiskSpaceBeforeOpen(DB_FILE);
 const db = new Database(DB_FILE);
 db.pragma('journal_mode = WAL');
 
+// Migrate high-volume transient market ticks/candles out of main data.db into ephemeral /tmp cache
+// so permanent user/financial data.db stays tiny (~1-5 MB) and never fills constrained volumes.
 try {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const hasTicks = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ticks'").get();
-  if (hasTicks) {
-    db.prepare('DELETE FROM ticks WHERE ts < ?').run(nowSec - 1800);
+  const hasMainTicks = db.prepare("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='ticks'").get();
+  const hasMainCandles = db.prepare("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='candles'").get();
+  let droppedTransient = false;
+  if (hasMainTicks) {
+    db.exec('DROP TABLE IF EXISTS main.ticks');
+    droppedTransient = true;
   }
-  const hasCandles = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='candles'").get();
-  if (hasCandles) {
-    db.prepare('DELETE FROM candles WHERE ts < ?').run(nowSec - 7 * 86400);
+  if (hasMainCandles) {
+    db.exec('DROP TABLE IF EXISTS main.candles');
+    droppedTransient = true;
   }
   db.pragma('wal_checkpoint(TRUNCATE)');
   const freelistCount = Number(db.pragma('freelist_count', { simple: true }) || 0);
@@ -85,13 +109,67 @@ try {
   const { freeBytes } = getDiskSpaceInfo(dbDir || '.');
   let dbFileSize = 0;
   try { dbFileSize = fs.statSync(DB_FILE).size; } catch (_) {}
-  if (reclaimableBytes > 20 * 1024 * 1024 && freeBytes > (dbFileSize - reclaimableBytes) + 40 * 1024 * 1024) {
+  const neededForVacuum = Math.max(10 * 1024 * 1024, (dbFileSize - reclaimableBytes) + 20 * 1024 * 1024);
+  if ((droppedTransient || reclaimableBytes > 5 * 1024 * 1024) && freeBytes > neededForVacuum) {
+    db.pragma('auto_vacuum = INCREMENTAL');
     db.exec('VACUUM');
     db.pragma('wal_checkpoint(TRUNCATE)');
   }
 } catch (err) {
   console.warn('[DB BOOT COMPACT WARN]', err.message);
 }
+
+// Attach separate ephemeral SQLite cache in OS temp dir for high-frequency ticks and 1m candles
+const MARKET_CACHE_DB_FILE = path.join(os.tmpdir(), 'avapartner-market-cache.db');
+try {
+  if (fs.existsSync(MARKET_CACHE_DB_FILE)) {
+    const cacheSize = fs.statSync(MARKET_CACHE_DB_FILE).size;
+    if (cacheSize > 80 * 1024 * 1024) {
+      for (const f of [MARKET_CACHE_DB_FILE, `${MARKET_CACHE_DB_FILE}-wal`, `${MARKET_CACHE_DB_FILE}-shm`]) {
+        try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {}
+      }
+    }
+  }
+} catch (_) {}
+
+function attachMarketCacheDb() {
+  const escaped = MARKET_CACHE_DB_FILE.replace(/'/g, "''");
+  try {
+    db.exec(`ATTACH DATABASE '${escaped}' AS market_cache;`);
+  } catch (err) {
+    // Recreate clean ephemeral market cache if temp file was corrupted
+    for (const f of [MARKET_CACHE_DB_FILE, `${MARKET_CACHE_DB_FILE}-wal`, `${MARKET_CACHE_DB_FILE}-shm`]) {
+      try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {}
+    }
+    db.exec(`ATTACH DATABASE '${escaped}' AS market_cache;`);
+  }
+  db.pragma('market_cache.journal_mode = WAL');
+  db.pragma('market_cache.synchronous = OFF');
+  db.pragma('market_cache.auto_vacuum = INCREMENTAL');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS market_cache.candles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      symbol TEXT NOT NULL,
+      open REAL NOT NULL,
+      high REAL NOT NULL,
+      low REAL NOT NULL,
+      close REAL NOT NULL,
+      volume REAL NOT NULL,
+      ts INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS market_cache.ux_candles_symbol_ts ON candles(symbol, ts);
+
+    CREATE TABLE IF NOT EXISTS market_cache.ticks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      symbol TEXT NOT NULL,
+      price REAL NOT NULL,
+      ts INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS market_cache.idx_ticks_symbol_ts ON ticks(symbol, ts);
+  `);
+}
+
+attachMarketCacheDb();
 
 let mutationListener = null;
 export function registerMutationListener(fn) {
@@ -229,35 +307,6 @@ CREATE TABLE IF NOT EXISTS market_settings (
   paused INTEGER DEFAULT 0,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
-
-CREATE TABLE IF NOT EXISTS candles (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  symbol TEXT NOT NULL,
-  open REAL NOT NULL,
-  high REAL NOT NULL,
-  low REAL NOT NULL,
-  close REAL NOT NULL,
-  volume REAL NOT NULL,
-  ts INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_candles_symbol_ts ON candles(symbol, ts);
-DELETE FROM candles
-WHERE rowid NOT IN (
-  SELECT MIN(rowid)
-  FROM candles
-  GROUP BY symbol, ts
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_candles_symbol_ts ON candles(symbol, ts);
-
-CREATE TABLE IF NOT EXISTS ticks (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  symbol TEXT NOT NULL,
-  price REAL NOT NULL,
-  ts INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_ticks_symbol_ts ON ticks(symbol, ts);
 
 CREATE TABLE IF NOT EXISTS admin_permissions (
   user_id INTEGER PRIMARY KEY,
@@ -879,7 +928,10 @@ export async function backupDatabase(
     const latestPath = path.join(destDir, 'data-backup-latest.db');
     const tmpPath = path.join(destDir, `.data-backup-tmp-${process.pid}.db`);
 
-    try { db.pragma('wal_checkpoint(PASSIVE)'); } catch (_) {}
+    try {
+      db.pragma('incremental_vacuum(500)');
+      db.pragma('wal_checkpoint(PASSIVE)');
+    } catch (_) {}
 
     const { freeBytes, totalBytes } = getDiskSpaceInfo(destDir);
     const isConstrainedVolume = totalBytes < 2 * 1024 * 1024 * 1024;
@@ -958,12 +1010,7 @@ export function saveLocalJsonSnapshot(snapshot, hash, meta = {}, destDir = path.
         const snapFile = path.join(snapshotsDir, `snapshot-${safeTs}-${String(hash).slice(0, 8)}.json.gz`);
         fs.writeFileSync(snapFile, gzBuf);
         if (isConstrainedVolume) {
-          const snaps = fs.readdirSync(snapshotsDir).filter(f => f.endsWith('.json.gz')).sort();
-          if (snaps.length > 300) {
-            for (const oldSnap of snaps.slice(0, snaps.length - 300)) {
-              try { fs.unlinkSync(path.join(snapshotsDir, oldSnap)); } catch (_) {}
-            }
-          }
+          pruneSnapshotsDir(snapshotsDir, { maxFiles: 60, maxBytes: 25 * 1024 * 1024, minKeep: 8 });
         }
       }
       localBackupState.lastSnapshotHash = hash;
@@ -983,10 +1030,10 @@ export function saveLocalJsonSnapshot(snapshot, hash, meta = {}, destDir = path.
     if (isConstrainedVolume) {
       try {
         const histStat = fs.statSync(historyPath);
-        if (histStat.size > 512 * 1024) {
+        if (histStat.size > 256 * 1024) {
           const lines = fs.readFileSync(historyPath, 'utf8').trim().split('\n');
-          if (lines.length > 1000) {
-            fs.writeFileSync(historyPath, lines.slice(-1000).join('\n') + '\n');
+          if (lines.length > 500) {
+            fs.writeFileSync(historyPath, lines.slice(-500).join('\n') + '\n');
           }
         }
       } catch (_) {}
