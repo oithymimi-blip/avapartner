@@ -957,8 +957,7 @@ export async function backupDatabase(
     localBackupState.lastLocalBackupAt = new Date(now).toISOString();
     localBackupState.lastLocalBackupError = null;
 
-    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-    const shouldArchive = !isServerless && !isConstrainedVolume && postDeleteSpace > 500 * 1024 * 1024 && (
+    const shouldArchive = !isConstrainedVolume && postDeleteSpace > 500 * 1024 * 1024 && (
       createArchive === true || (
         createArchive !== false &&
         (!localBackupState.lastArchiveAt || (now - Date.parse(localBackupState.lastArchiveAt)) >= 60 * 60 * 1000)
@@ -1001,17 +1000,14 @@ export function saveLocalJsonSnapshot(snapshot, hash, meta = {}, destDir = path.
     fs.writeFileSync(tmpJsonPath, gzBuf);
     fs.renameSync(tmpJsonPath, latestJsonPath);
 
-    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
     const { totalBytes } = getDiskSpaceInfo(destDir);
     const isConstrainedVolume = totalBytes < 2 * 1024 * 1024 * 1024;
     const changed = hash !== localBackupState.lastSnapshotHash;
     if (changed) {
-      if (!isServerless) {
-        const snapFile = path.join(snapshotsDir, `snapshot-${safeTs}-${String(hash).slice(0, 8)}.json.gz`);
-        fs.writeFileSync(snapFile, gzBuf);
-        if (isConstrainedVolume) {
-          pruneSnapshotsDir(snapshotsDir, { maxFiles: 60, maxBytes: 25 * 1024 * 1024, minKeep: 8 });
-        }
+      const snapFile = path.join(snapshotsDir, `snapshot-${safeTs}-${String(hash).slice(0, 8)}.json.gz`);
+      fs.writeFileSync(snapFile, gzBuf);
+      if (isConstrainedVolume) {
+        pruneSnapshotsDir(snapshotsDir, { maxFiles: 60, maxBytes: 25 * 1024 * 1024, minKeep: 8 });
       }
       localBackupState.lastSnapshotHash = hash;
     }

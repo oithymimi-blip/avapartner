@@ -20,4 +20,11 @@ const defaultBase = (() => {
 
 const API_BASE = import.meta.env.VITE_API_BASE || defaultBase
 
-export const socket = io(API_BASE, { transports: ['websocket'], autoConnect: true })
+export const socket = io(API_BASE, {
+  transports: ['websocket', 'polling'],
+  autoConnect: true,
+  reconnection: true,
+  reconnectionAttempts: Infinity,
+  reconnectionDelay: 1000,
+  reconnectionDelayMax: 5000
+})

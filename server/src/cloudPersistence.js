@@ -1088,7 +1088,6 @@ export function scheduleCloudSync(delayMs = 5000) {
   if (isRestoring) return;
   dirty = true;
   if (activeDriver === 'none') return;
-  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) return;
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
     syncTimer = null;
@@ -1315,25 +1314,21 @@ export async function initCloudPersistence(db) {
     }
   }
 
-  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-
   registerMutationListener(() => {
     scheduleCloudSync(5000);
   });
 
   if (safetyInterval) clearInterval(safetyInterval);
   if (minuteBackupInterval) clearInterval(minuteBackupInterval);
-  if (!isServerless) {
-    safetyInterval = setInterval(() => {
-      if (dirty && activeDriver !== 'none') {
-        pushSnapshotToCloud().catch(() => {});
-      }
-    }, 30000);
+  safetyInterval = setInterval(() => {
+    if (dirty && activeDriver !== 'none') {
+      pushSnapshotToCloud().catch(() => {});
+    }
+  }, 30000);
 
-    minuteBackupInterval = setInterval(() => {
-      runMinuteBackupCycle().catch(() => {});
-    }, 60 * 1000);
-  }
+  minuteBackupInterval = setInterval(() => {
+    runMinuteBackupCycle().catch(() => {});
+  }, 60 * 1000);
 }
 
 export async function shutdownCloudPersistence() {

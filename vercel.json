@@ -20,6 +20,10 @@
           "destination": "https://avapartner.up.railway.app/api/$1"
         },
         {
+          "source": "/socket.io/(.*)",
+          "destination": "https://avapartner.up.railway.app/socket.io/$1"
+        },
+        {
           "source": "/(.*)",
           "destination": "/index.html"
         }

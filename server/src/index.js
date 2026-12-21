@@ -18,28 +18,24 @@ import binaryRoutes from './binary/routes.js';
 import spotRoutes from './spot/routes.js';
 import copytradingRoutes from './copytrading/routes.js';
 import { paymentsRouter, adminPaymentsRouter } from './payments/routes.js';
-import { checkMissedDeposits, initCryptoService } from './payments/cryptoService.js';
+import { initCryptoService } from './payments/cryptoService.js';
 import securityRoutes from './security/routes.js';
 import aiTradeRoutes from './aitrade/routes.js';
-import { initAITradeEngine, runAITradeCycleNow } from './aitrade/earningsEngine.js';
+import { initAITradeEngine } from './aitrade/earningsEngine.js';
 import ibRoutes from './ib/routes.js';
-import { checkMonthlyIBBonuses, initMonthlyIBScheduler } from './ib/monthlyScheduler.js';
+import { initMonthlyIBScheduler } from './ib/monthlyScheduler.js';
 import { promotionsRouter, adminPromotionsRouter } from './promotions/routes.js';
 import locationsRoutes from './locations/routes.js';
 import db from './db.js';
 import {
-  ensureLatestFromCloud,
   exportDatabaseSnapshot,
-  flushIfDirty,
   getPersistenceStatus,
-  hasPendingCloudSync,
   initCloudPersistence,
   runMinuteBackupCycle,
   shutdownCloudPersistence
 } from './cloudPersistence.js';
-import { attachIO, runMarketPriceSyncOnce, startMarketBackgroundLoops, tickOnce } from './market/engine.js';
+import { attachIO, startMarketBackgroundLoops, tickOnce } from './market/engine.js';
 
-const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 let initPromise = null;
 
 async function ensureInitialized() {
@@ -48,19 +44,17 @@ async function ensureInitialized() {
       await initCloudPersistence(db);
       ensureAdmin();
       initCryptoService();
-      if (!IS_SERVERLESS) {
-        initAITradeEngine();
-        initMonthlyIBScheduler();
-        startMarketBackgroundLoops();
-        setInterval(() => {
-          try {
-            tickOnce();
-          } catch (e) {
-            console.error('tick error:', e);
-          }
-        }, 1000);
-        await runMinuteBackupCycle({ createArchive: false }).catch(() => {});
-      }
+      initAITradeEngine();
+      initMonthlyIBScheduler();
+      startMarketBackgroundLoops();
+      setInterval(() => {
+        try {
+          tickOnce();
+        } catch (e) {
+          console.error('tick error:', e);
+        }
+      }, 1000);
+      await runMinuteBackupCycle({ createArchive: false }).catch(() => {});
     })().catch((err) => {
       initPromise = null;
       throw err;
@@ -102,52 +96,10 @@ app.use(cors({
 app.use(async (req, res, next) => {
   try {
     await ensureInitialized();
-    if (IS_SERVERLESS && !req.path.startsWith('/api/internal/') && !req.path.startsWith('/socket.io')) {
-      await ensureLatestFromCloud();
-    }
   } catch (err) {
     return next(err);
   }
-
-  if (!IS_SERVERLESS || req.path === '/api/internal/minute-backup') {
-    return next();
-  }
-
-  const origSend = res.send.bind(res);
-  const origRedirect = res.redirect.bind(res);
-  let flushing = false;
-
-  res.send = function wrappedSend(body) {
-    if (flushing || !hasPendingCloudSync()) {
-      return origSend(body);
-    }
-    flushing = true;
-    flushIfDirty()
-      .catch((err) => console.error('[CLOUD FLUSH ERROR]', err.message))
-      .finally(() => {
-        if (!res.headersSent) {
-          origSend(body);
-        }
-      });
-    return res;
-  };
-
-  res.redirect = function wrappedRedirect(...args) {
-    if (flushing || !hasPendingCloudSync()) {
-      return origRedirect(...args);
-    }
-    flushing = true;
-    flushIfDirty()
-      .catch((err) => console.error('[CLOUD FLUSH ERROR]', err.message))
-      .finally(() => {
-        if (!res.headersSent) {
-          origRedirect(...args);
-        }
-      });
-    return res;
-  };
-
-  next();
+  return next();
 });
 
 const buildHealthPayload = () => {
@@ -287,17 +239,7 @@ app.all('/api/internal/minute-backup', async (req, res) => {
   }
   try {
     await ensureInitialized();
-    if (IS_SERVERLESS) {
-      await ensureLatestFromCloud();
-      runAITradeCycleNow({ runTick: true });
-      checkMonthlyIBBonuses();
-      await runMarketPriceSyncOnce({ force: true, includeYahoo: true }).catch(() => {});
-      await Promise.race([
-        checkMissedDeposits().catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 6000))
-      ]);
-    }
-    const backup = await runMinuteBackupCycle({ createArchive: IS_SERVERLESS ? false : null });
+    const backup = await runMinuteBackupCycle({ createArchive: false });
     const status = getPersistenceStatus(db);
     const includeSnapshot = String(req.query.snapshot || '') === '1';
     res.json({
@@ -361,28 +303,26 @@ process.on('uncaughtException', (err) => {
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 
-if (!IS_SERVERLESS) {
-  ensureInitialized()
-    .then(() => {
-      server.listen(PORT, '0.0.0.0', () => {
-        const status = getPersistenceStatus(db);
-        console.log(`Server listening on http://0.0.0.0:${PORT} [Storage: ${status.driver}, Durable: ${status.durable}]`);
+ensureInitialized()
+  .then(() => {
+    server.listen(PORT, '0.0.0.0', () => {
+      const status = getPersistenceStatus(db);
+      console.log(`Server listening on http://0.0.0.0:${PORT} [Storage: ${status.driver}, Durable: ${status.durable}]`);
 
-        // Keep 24/7 container active & healthcheck warm every 60s
-        const externalUrl =
-          process.env.RENDER_EXTERNAL_URL ||
-          (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '');
-        if (externalUrl) {
-          setInterval(() => {
-            fetch(`${externalUrl}/api/health`).catch(() => {});
-          }, 60 * 1000);
-        }
-      });
-    })
-    .catch((err) => {
-      console.error('[BOOT FATAL]', err);
-      process.exit(1);
+      // Keep 24/7 container active & healthcheck warm every 60s
+      const externalUrl =
+        process.env.RENDER_EXTERNAL_URL ||
+        (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '');
+      if (externalUrl) {
+        setInterval(() => {
+          fetch(`${externalUrl}/api/health`).catch(() => {});
+        }, 60 * 1000);
+      }
     });
-}
+  })
+  .catch((err) => {
+    console.error('[BOOT FATAL]', err);
+    process.exit(1);
+  });
 
 export default server;
