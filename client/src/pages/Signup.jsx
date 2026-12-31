@@ -46,6 +46,9 @@ export default function Signup() {
     setLoading(true); setErr('')
     try {
       const res = await api().post('/api/auth/signup', { email, password, name, ref })
+      if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
+        window.fbq('track', 'CompleteRegistration')
+      }
       login(res.data.token, res.data.user)
       nav('/dashboard')
     } catch (e) {
