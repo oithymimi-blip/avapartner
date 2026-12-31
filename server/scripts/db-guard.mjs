@@ -44,7 +44,8 @@ const CHECK_TABLES = [
   'user_deposit_wallets',
   'market_settings',
   'market_channels',
-  'system_features'
+  'system_features',
+  'site_settings'
 ];
 
 // Tables whose counts should never decrease across an update or deploy
@@ -65,7 +66,8 @@ const NON_SHRINKING_TABLES = [
   'user_deposit_wallets',
   'market_settings',
   'market_channels',
-  'system_features'
+  'system_features',
+  'site_settings'
 ];
 
 function parseArgs(argv) {

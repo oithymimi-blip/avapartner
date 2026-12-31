@@ -19,6 +19,7 @@ const navItems = [
   { label: 'Verifications', icon: '📝', path: '/admin/verifications', permission: 'users' },
   { label: 'Notifications', icon: '🔔', path: '/admin/notifications', permission: 'notifications' },
   { label: 'Roles', icon: '🛡️', path: '/admin/roles', permission: 'admin_manage' },
+  { label: 'Start Staking', icon: '🔗', path: '/admin/staking-link', permission: 'market' },
   { label: 'Features', icon: '✨', path: '/admin/features', permission: 'market' },
   { label: 'Database & Backups', icon: '🗄️', path: '/admin/backups', permission: 'admin_manage' }
 ]

@@ -1,6 +1,7 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import db from '../db.js';
+import db, { recordActivity } from '../db.js';
+import { getStakingLinkConfig, saveStakingLinkConfig } from '../siteSettings.js';
 import { requireAuth, requireAdminRole } from '../auth/authMiddleware.js';
 import { setPrice, forcePump, resetEngine, clearTicks, emitSocket, currentPrice } from '../market/engine.js';
 import { getAdminNotifications, markAdminNotificationsRead } from '../notifications/adminNotifications.js';
@@ -1048,6 +1049,28 @@ router.put('/features/:key', requireAdminRole('market'), (req, res) => {
     .run(req.user.role, 'toggle_feature', JSON.stringify({ feature: key, active, actor: req.user.id }));
     
   res.json({ ok: true, key, active });
+});
+
+router.get('/staking-link', requireAdminRole('market'), (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const config = getStakingLinkConfig(db);
+  res.json({ ok: true, ...config });
+});
+
+router.put('/staking-link', requireAdminRole('market'), (req, res) => {
+  try {
+    const saved = saveStakingLinkConfig(db, req.body || {});
+    recordActivity(req.user.id, req.user.role, 'update_staking_link', {
+      url: saved.url,
+      label: saved.label,
+      visible: saved.visible,
+      actor: req.user.id
+    });
+    emitSocket('site_config_updated', { type: 'staking_link', stakingLink: saved });
+    res.json({ ok: true, ...saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Failed to update Start Staking link' });
+  }
 });
 
 router.get('/admin-notifications', (req, res) => {

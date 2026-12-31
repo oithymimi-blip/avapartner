@@ -1,4 +1,4 @@
-const CACHE_NAME = 'avapartner-cache-v5';
+const CACHE_NAME = 'avapartner-cache-v6';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -37,7 +37,12 @@ self.addEventListener('fetch', (event) => {
   }
 
   const requestUrl = new URL(event.request.url);
-  if (requestUrl.pathname.toLowerCase().endsWith('.pdf')) {
+  if (
+    requestUrl.pathname.toLowerCase().endsWith('.pdf') ||
+    requestUrl.pathname.startsWith('/api/') ||
+    requestUrl.pathname.startsWith('/socket.io/') ||
+    requestUrl.pathname === '/health'
+  ) {
     return;
   }
   

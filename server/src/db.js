@@ -8,6 +8,7 @@ import { spotMarketsSeed } from './spot/marketsSeed.js';
 import { DEFAULT_MARKETS } from './market/defaultMarkets.js';
 import { ensurePromotionsSchemaAndDefaults } from './promotions/defaults.js';
 import { ensureVerificationSchemaAndDefaults } from './verifications/settings.js';
+import { ensureStakingLinkSchemaAndDefaults } from './siteSettings.js';
 
 const dbDir = path.dirname(DB_FILE);
 if (dbDir && !fs.existsSync(dbDir)) {
@@ -777,6 +778,7 @@ INSERT OR IGNORE INTO ib_program_config (key, value) VALUES
 
 ensurePromotionsSchemaAndDefaults(db);
 ensureVerificationSchemaAndDefaults(db);
+ensureStakingLinkSchemaAndDefaults(db);
 
 const defaultChannels = [
   { channel: 'OTC', label: 'OTC Desk', base_price: 60000, volatility: 0.02, speed: 1, status: 'live', description: 'Primary OTC desk' },

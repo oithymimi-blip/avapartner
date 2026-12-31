@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
+import { Coins, ArrowUpRight } from 'lucide-react'
 import { useAuth } from '../store'
+import { api } from '../api'
+import { socket } from '../socket'
 import CompanyProfileButton from '../components/CompanyProfileButton'
 
 const OFFICIAL_REGULATIONS = [
@@ -116,6 +119,50 @@ export default function Landing() {
   const [showInstallModal, setShowInstallModal] = useState(false)
   const [isInstalled, setIsInstalled] = useState(false)
   const [isInstalling, setIsInstalling] = useState(false)
+  const [stakingConfig, setStakingConfig] = useState({
+    url: '/',
+    label: 'Start Staking',
+    visible: true,
+    loaded: false
+  })
+
+  useEffect(() => {
+    let cancelled = false
+    const fetchStakingConfig = async () => {
+      try {
+        const res = await api().get('/api/site-config/staking-link')
+        if (cancelled) return
+        if (res.data) {
+          setStakingConfig({
+            url: res.data.url || '/',
+            label: res.data.label || 'Start Staking',
+            visible: res.data.visible !== false,
+            loaded: true
+          })
+        }
+      } catch {
+        if (!cancelled) {
+          setStakingConfig(prev => ({ ...prev, loaded: true }))
+        }
+      }
+    }
+    fetchStakingConfig()
+
+    const handleSiteConfigUpdated = (payload) => {
+      if (payload?.type !== 'staking_link' || !payload?.stakingLink) return
+      setStakingConfig({
+        url: payload.stakingLink.url || '/',
+        label: payload.stakingLink.label || 'Start Staking',
+        visible: payload.stakingLink.visible !== false,
+        loaded: true
+      })
+    }
+    socket.on('site_config_updated', handleSiteConfigUpdated)
+    return () => {
+      cancelled = true
+      socket.off('site_config_updated', handleSiteConfigUpdated)
+    }
+  }, [])
 
   useEffect(() => {
     const checkInstalled = () => {
@@ -196,6 +243,32 @@ export default function Landing() {
     executeAutoInstall()
   }
 
+  const handleStartStakingClick = async (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return
+    }
+    e.preventDefault()
+    let targetUrl = stakingConfig.url || '/'
+    if (!stakingConfig.loaded) {
+      try {
+        const res = await api().get('/api/site-config/staking-link')
+        if (res.data?.url) {
+          targetUrl = res.data.url
+        }
+      } catch (_) {}
+    }
+    try {
+      const resolved = new URL(targetUrl, window.location.origin)
+      if (resolved.href === window.location.href) {
+        window.location.reload()
+      } else {
+        window.location.assign(resolved.href)
+      }
+    } catch {
+      window.location.assign(targetUrl)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-20 md:gap-28 py-10 overflow-x-hidden w-full max-w-full">
       {/* Hero Section */}
@@ -243,6 +316,17 @@ export default function Landing() {
               </svg>
               {isInstalled ? 'App Installed' : 'Install Mobile App'}
             </button>
+            {stakingConfig.visible && (
+              <a
+                href={stakingConfig.url || '/'}
+                onClick={handleStartStakingClick}
+                className="inline-flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:via-yellow-300 hover:to-amber-400 text-slate-950 px-8 sm:px-10 py-4 text-lg font-extrabold shadow-[0_0_25px_rgba(245,158,11,0.38)] hover:shadow-[0_0_40px_rgba(245,158,11,0.6)] hover:-translate-y-1 transition-all duration-300 w-full sm:w-auto text-center"
+              >
+                <Coins className="w-5 h-5 flex-shrink-0" />
+                <span>{stakingConfig.label || 'Start Staking'}</span>
+                <ArrowUpRight className="w-5 h-5 flex-shrink-0" />
+              </a>
+            )}
             <CompanyProfileButton variant="hero" />
           </div>
         </div>

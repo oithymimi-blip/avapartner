@@ -48,6 +48,7 @@ import Security from './pages/Security'
 import AdminDepositsPage from './pages/admin/AdminDepositsPage'
 import AdminWithdrawalsPage from './pages/admin/AdminWithdrawalsPage'
 import AdminFeaturesPage from './pages/admin/AdminFeaturesPage'
+import AdminStakingLinkPage from './pages/admin/AdminStakingLinkPage'
 import AdminIBAffiliatesPage from './pages/admin/AdminIBAffiliatesPage'
 import AdminPromotionsPage from './pages/admin/AdminPromotionsPage'
 import AdminBackupPage from './pages/admin/AdminBackupPage'
@@ -781,6 +782,7 @@ export default function App() {
         <Route path="verifications" element={<AdminVerificationsPage />} />
         <Route path="notifications" element={<AdminNotificationsPage />} />
         <Route path="roles" element={<AdminRolesPage />} />
+        <Route path="staking-link" element={<AdminStakingLinkPage />} />
         <Route path="features" element={<AdminFeaturesPage />} />
         <Route path="ib-affiliates" element={<AdminIBAffiliatesPage />} />
         <Route path="promotions" element={<AdminPromotionsPage />} />

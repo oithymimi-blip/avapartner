@@ -27,6 +27,7 @@ import { initMonthlyIBScheduler } from './ib/monthlyScheduler.js';
 import { promotionsRouter, adminPromotionsRouter } from './promotions/routes.js';
 import locationsRoutes from './locations/routes.js';
 import db from './db.js';
+import { getStakingLinkConfig } from './siteSettings.js';
 import {
   exportDatabaseSnapshot,
   getPersistenceStatus,
@@ -222,6 +223,14 @@ app.get('/api/features', (req, res) => {
   const features = db.prepare('SELECT * FROM system_features ORDER BY key').all();
   res.json(features);
 });
+
+const sendStakingLinkConfig = (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const config = getStakingLinkConfig(db);
+  res.json({ ok: true, ...config });
+};
+app.get('/api/site-config/staking-link', sendStakingLinkConfig);
+app.get('/site-config/staking-link', sendStakingLinkConfig);
 
 function verifyCronSecret(req) {
   const expected = process.env.CRON_SECRET || JWT_SECRET;

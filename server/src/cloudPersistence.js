@@ -15,6 +15,7 @@ import {
 import { ensureIBSchemaAndDefaults } from './ib/ibConfig.js';
 import { ensurePromotionsSchemaAndDefaults } from './promotions/defaults.js';
 import { ensureVerificationSchemaAndDefaults } from './verifications/settings.js';
+import { ensureStakingLinkSchemaAndDefaults } from './siteSettings.js';
 
 const { Pool } = pg;
 
@@ -54,6 +55,7 @@ export const PERSISTENT_TABLES = [
   'admin_notifications',
   'activity_logs',
   'system_features',
+  'site_settings',
   'market_settings',
   'market_channels',
   'pending_signups',
@@ -344,7 +346,7 @@ function mergeSnapshot(db, snapshot) {
         stats.recordsMerged += res.changes || 0;
       }
 
-      for (const table of ['ib_settings', 'ib_program_config', 'bonus_system_settings', 'verification_settings', 'system_features', 'market_settings', 'market_channels', 'spot_overrides', 'master_traders']) {
+      for (const table of ['ib_settings', 'ib_program_config', 'bonus_system_settings', 'verification_settings', 'site_settings', 'system_features', 'market_settings', 'market_channels', 'spot_overrides', 'master_traders']) {
         const rows = Array.isArray(data[table]) ? data[table] : [];
         const validCols = getTableColumns(db, table);
         if (validCols.length === 0) continue;
@@ -530,12 +532,14 @@ export function importDatabaseSnapshot(db = dbRef, snapshot, { mode = 'merge' } 
       ensureIBSchemaAndDefaults(db);
       ensurePromotionsSchemaAndDefaults(db, { skipPromoSeed: Array.isArray(snapshot.data.promotions) });
       ensureVerificationSchemaAndDefaults(db);
+      ensureStakingLinkSchemaAndDefaults(db);
       return { ok: true, mode: 'replace', userCount: snapshot.data.users?.length || 0 };
     }
     const stats = mergeSnapshot(db, snapshot);
     ensureIBSchemaAndDefaults(db);
     ensurePromotionsSchemaAndDefaults(db, { skipPromoSeed: Array.isArray(snapshot.data.promotions) });
     ensureVerificationSchemaAndDefaults(db);
+    ensureStakingLinkSchemaAndDefaults(db);
     return { ok: true, mode: 'merge', ...stats };
   } finally {
     isRestoring = false;
